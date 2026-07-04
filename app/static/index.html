@@ -1,0 +1,162 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Order Processing Demo</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 720px; margin: 2rem auto; padding: 0 1rem; }
+    section { margin-bottom: 2rem; padding: 1rem; border: 1px solid #ddd; border-radius: 8px; }
+    h2 { margin-top: 0; font-size: 1.1rem; }
+    input, select, button { font-size: 1rem; padding: 0.4rem; margin: 0.2rem 0; }
+    button { cursor: pointer; }
+    #productList label { display: block; margin: 0.3rem 0; }
+    ul { padding-left: 1.2rem; }
+    .status-completed { color: #1a7f37; }
+    .status-failed { color: #c00; }
+    .status-pending, .status-processing { color: #a15c00; }
+    #authStatus { font-weight: bold; }
+  </style>
+</head>
+<body>
+  <h1>Order Processing Platform (demo)</h1>
+  <p id="authStatus">Not logged in</p>
+
+  <section>
+    <h2>Register</h2>
+    <input id="regEmail" placeholder="email" />
+    <input id="regPassword" type="password" placeholder="password (min 8 chars)" />
+    <button onclick="register()">Register</button>
+  </section>
+
+  <section>
+    <h2>Login</h2>
+    <input id="loginEmail" placeholder="email" />
+    <input id="loginPassword" type="password" placeholder="password" />
+    <button onclick="login()">Login</button>
+  </section>
+
+  <section>
+    <h2>Add a product (for demo/seeding)</h2>
+    <input id="prodName" placeholder="name" />
+    <input id="prodPrice" type="number" placeholder="price" />
+    <input id="prodStock" type="number" placeholder="stock" />
+    <button onclick="addProduct()">Add product</button>
+  </section>
+
+  <section>
+    <h2>Products</h2>
+    <button onclick="loadProducts()">Refresh products</button>
+    <div id="productList"></div>
+    <button onclick="placeOrder()">Place order with checked items</button>
+  </section>
+
+  <section>
+    <h2>My orders</h2>
+    <button onclick="loadOrders()">Refresh orders</button>
+    <ul id="orderList"></ul>
+  </section>
+
+  <section>
+    <h2>Notifications</h2>
+    <button onclick="loadNotifications()">Refresh notifications</button>
+    <ul id="notificationList"></ul>
+  </section>
+
+  <script>
+    let token = null;
+
+    function authHeaders() {
+      return token ? { "Authorization": "Bearer " + token } : {};
+    }
+
+    async function register() {
+      const email = document.getElementById("regEmail").value;
+      const password = document.getElementById("regPassword").value;
+      const res = await fetch("/auth/register", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email, password }),
+      });
+      alert(res.ok ? "Registered! Now log in." : "Error: " + (await res.text()));
+    }
+
+    async function login() {
+      const email = document.getElementById("loginEmail").value;
+      const password = document.getElementById("loginPassword").value;
+      const body = new URLSearchParams();
+      body.set("username", email);
+      body.set("password", password);
+      const res = await fetch("/auth/login", { method: "POST", body });
+      if (!res.ok) { alert("Login failed"); return; }
+      const data = await res.json();
+      token = data.access_token;
+      document.getElementById("authStatus").textContent = "Logged in as " + email;
+    }
+
+    async function addProduct() {
+      const name = document.getElementById("prodName").value;
+      const price = parseFloat(document.getElementById("prodPrice").value);
+      const stock = parseInt(document.getElementById("prodStock").value, 10);
+      const res = await fetch("/products", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...authHeaders() },
+        body: JSON.stringify({ name, price, stock }),
+      });
+      if (!res.ok) { alert("Error: " + (await res.text())); return; }
+      loadProducts();
+    }
+
+    async function loadProducts() {
+      const res = await fetch("/products");
+      const products = await res.json();
+      const el = document.getElementById("productList");
+      el.innerHTML = products.map(p => `
+        <label>
+          <input type="checkbox" data-product-id="${p.id}" data-price="${p.price}" />
+          #${p.id} ${p.name} — $${p.price} (stock: ${p.stock})
+          qty: <input type="number" min="1" value="1" style="width:3rem" data-qty-for="${p.id}" />
+        </label>
+      `).join("");
+    }
+
+    async function placeOrder() {
+      const checked = [...document.querySelectorAll('[data-product-id]')].filter(c => c.checked);
+      const items = checked.map(c => {
+        const id = c.getAttribute("data-product-id");
+        const qty = document.querySelector(`[data-qty-for="${id}"]`).value;
+        return { product_id: parseInt(id, 10), quantity: parseInt(qty, 10) };
+      });
+      if (items.length === 0) { alert("Select at least one product"); return; }
+
+      const res = await fetch("/orders", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...authHeaders() },
+        body: JSON.stringify({ items }),
+      });
+      if (!res.ok) { alert("Error: " + (await res.text())); return; }
+      alert("Order placed! It is now processing asynchronously — refresh 'My orders' in a moment.");
+      loadOrders();
+    }
+
+    async function loadOrders() {
+      const res = await fetch("/orders", { headers: authHeaders() });
+      if (!res.ok) { alert("Log in first"); return; }
+      const orders = await res.json();
+      document.getElementById("orderList").innerHTML = orders.map(o => `
+        <li>Order #${o.id} — <span class="status-${o.status}">${o.status}</span> — $${o.total_amount.toFixed(2)}</li>
+      `).join("");
+    }
+
+    async function loadNotifications() {
+      const res = await fetch("/notifications", { headers: authHeaders() });
+      if (!res.ok) { alert("Log in first"); return; }
+      const notifications = await res.json();
+      document.getElementById("notificationList").innerHTML = notifications.map(n => `
+        <li>${n.message} <small>(${new Date(n.created_at).toLocaleString()})</small></li>
+      `).join("");
+    }
+
+    loadProducts();
+  </script>
+</body>
+</html>
