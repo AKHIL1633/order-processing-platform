@@ -4,7 +4,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.database import get_db
-from app.deps import get_current_user
+from app.deps import Pagination, get_current_user, pagination_params
 from app.models import Notification, Order, OrderItem, Product, User
 from app.schemas import NotificationRead, OrderCreate, OrderRead
 from app.tasks import process_order
@@ -26,6 +26,19 @@ async def create_order(
     if missing:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Unknown product ids: {sorted(missing)}")
 
+    # Soft, non-locking check: fail fast on orders that can't possibly
+    # succeed. The worker still does the authoritative locked check under
+    # `FOR UPDATE` — stock may still change between this check and the
+    # worker picking the job up, and that's fine, the worker is the source
+    # of truth. This is just a fast-fail for the obviously-doomed case.
+    for item in payload.items:
+        product = products[item.product_id]
+        if product.stock < item.quantity:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Insufficient stock for '{product.name}': have {product.stock}, need {item.quantity}",
+            )
+
     order = Order(user_id=current_user.id, total_amount=0.0)
     total = 0.0
     for item in payload.items:
@@ -41,29 +54,27 @@ async def create_order(
 
     db.add(order)
     await db.commit()
-    order_id = order.id
 
-    # Enqueue for async processing. In production this runs on a separate
-    # worker via the broker, so the order is still "pending" here. In tests
-    # (task_always_eager=True) it runs synchronously through a *different*
-    # DB session, so we must re-fetch rather than trust the in-memory object.
-    process_order.delay(order_id)
-
-    # populate_existing forces SQLAlchemy to overwrite this session's cached
-    # copy of the order (it's already in the identity map from the insert
-    # above) with whatever is now in the DB, since the worker may have
-    # updated it through a different session in the meantime.
+    # Eagerly load items for serialization (relationship was populated in-memory
+    # during append but SQLAlchemy needs a fresh selectinload after commit to
+    # avoid lazy access on an async session).
     result = await db.execute(
-        select(Order)
-        .options(selectinload(Order.items))
-        .where(Order.id == order_id)
-        .execution_options(populate_existing=True)
+        select(Order).options(selectinload(Order.items)).where(Order.id == order.id)
     )
-    return result.scalar_one()
+    order_with_items = result.scalar_one()
+
+    # Enqueue AFTER commit so the worker never sees a missing row. The
+    # response reflects the true API contract: the order is "pending" here
+    # in both prod and tests — the worker (possibly eager, in tests) hasn't
+    # necessarily run by the time this function returns.
+    process_order.delay(order.id)
+
+    return order_with_items
 
 
 @router.get("/orders", response_model=list[OrderRead])
 async def list_orders(
+    pag: Pagination = Depends(pagination_params),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
@@ -71,7 +82,8 @@ async def list_orders(
         select(Order)
         .options(selectinload(Order.items))
         .where(Order.user_id == current_user.id)
-        .order_by(Order.id)
+        .order_by(Order.id.desc())
+        .limit(pag.page_size).offset(pag.offset)
     )
     return result.scalars().all()
 
@@ -93,6 +105,7 @@ async def get_order(
 
 @router.get("/notifications", response_model=list[NotificationRead])
 async def list_notifications(
+    pag: Pagination = Depends(pagination_params),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
@@ -100,5 +113,6 @@ async def list_notifications(
         select(Notification)
         .where(Notification.user_id == current_user.id)
         .order_by(Notification.id.desc())
+        .limit(pag.page_size).offset(pag.offset)
     )
     return result.scalars().all()

@@ -9,25 +9,36 @@ async def test_create_order_completes_and_decrements_stock(auth_client):
     res = await auth_client.post("/orders", json={"items": [{"product_id": product_id, "quantity": 2}]})
     assert res.status_code == 201
     order = res.json()
-    # order_failure_rate is forced to 0.0 in tests, and the Celery task runs
-    # eagerly (synchronously), so by the time the response returns the
-    # order has already been fully processed.
-    assert order["status"] == "completed"
-    assert order["total_amount"] == 20.0
+    # The API always returns "pending" from the initial insert — this is the
+    # true contract in both prod and tests (see app/routers/orders.py). In
+    # eager mode the Celery task has already run by the time we poll below.
+    assert order["status"] == "pending"
+
+    res = await auth_client.get(f"/orders/{order['id']}")
+    assert res.json()["status"] == "completed"
+    assert res.json()["total_amount"] == 20.0
 
     products = (await auth_client.get("/products")).json()
     assert products[0]["stock"] == 3
 
 
 async def test_create_order_fails_when_stock_insufficient(auth_client):
+    # Since issue 11 added a soft stock check at the API layer, a request
+    # that is *already* short on stock at submission time is now rejected
+    # immediately with 400 rather than being accepted as "pending" and
+    # failed later by the worker. (The worker's own insufficient-stock path
+    # is still covered directly at the unit level in
+    # tests/test_tasks.py::test_process_order_logic_fails_on_insufficient_stock,
+    # since a sequential test can't otherwise create the race between the
+    # API's soft check and the worker's locked check.)
     product_id = await _create_product(auth_client, stock=1)
 
     res = await auth_client.post("/orders", json={"items": [{"product_id": product_id, "quantity": 5}]})
-    assert res.status_code == 201
-    assert res.json()["status"] == "failed"
+    assert res.status_code == 400
+    assert "Insufficient stock" in res.json()["detail"]
 
     products = (await auth_client.get("/products")).json()
-    assert products[0]["stock"] == 1  # unchanged
+    assert products[0]["stock"] == 1  # unchanged — no order was created
 
 
 async def test_create_order_unknown_product_rejected(auth_client):

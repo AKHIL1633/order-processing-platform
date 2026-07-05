@@ -3,7 +3,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_db
-from app.deps import get_current_user
+from app.deps import Pagination, get_current_user, pagination_params
 from app.models import Product, User
 from app.schemas import ProductCreate, ProductRead
 
@@ -11,8 +11,13 @@ router = APIRouter(prefix="/products", tags=["products"])
 
 
 @router.get("", response_model=list[ProductRead])
-async def list_products(db: AsyncSession = Depends(get_db)):
-    result = await db.execute(select(Product).order_by(Product.id))
+async def list_products(
+    pag: Pagination = Depends(pagination_params),
+    db: AsyncSession = Depends(get_db),
+):
+    result = await db.execute(
+        select(Product).order_by(Product.id).limit(pag.page_size).offset(pag.offset)
+    )
     return result.scalars().all()
 
 

@@ -1,6 +1,7 @@
-from fastapi import Depends, HTTPException, status
+from dataclasses import dataclass
+
+from fastapi import Depends, HTTPException, Query, status
 from fastapi.security import OAuth2PasswordBearer
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth import decode_access_token
@@ -20,12 +21,28 @@ async def get_current_user(
         headers={"WWW-Authenticate": "Bearer"},
     )
 
-    email = decode_access_token(token)
-    if email is None:
+    sub = decode_access_token(token)
+    if sub is None:
         raise credentials_exception
 
-    result = await db.execute(select(User).where(User.email == email))
-    user = result.scalar_one_or_none()
+    user = await db.get(User, int(sub))
     if user is None:
         raise credentials_exception
     return user
+
+
+@dataclass
+class Pagination:
+    page: int
+    page_size: int
+
+    @property
+    def offset(self) -> int:
+        return (self.page - 1) * self.page_size
+
+
+def pagination_params(
+    page: int = Query(1, ge=1),
+    page_size: int = Query(20, ge=1, le=100),
+) -> Pagination:
+    return Pagination(page=page, page_size=page_size)

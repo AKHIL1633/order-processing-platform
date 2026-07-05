@@ -55,6 +55,14 @@ Tests run against a throwaway SQLite file and execute the Celery task
 synchronously (`task_always_eager`), so no Postgres/Redis/broker is needed
 to run the suite — this is also what CI does (`.github/workflows/ci.yml`).
 
+Note: the SQLite file (`tests/test.db`) is shared by every test via a
+session-scoped fixture in `conftest.py`, which drops/recreates tables around
+each test rather than isolating them into separate databases. That means the
+suite is **not** safe to run in parallel with `pytest-xdist` as-is — worker
+processes would stomp on the same file. Running it sequentially (`pytest -v`,
+no `-n`) is required unless the fixture is reworked to give each xdist worker
+its own database file.
+
 ## API overview
 
 | Method | Path                | Auth | Description |
